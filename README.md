@@ -2,9 +2,18 @@
 
 ![tests](https://github.com/afiaahmedAI/Transaction-Fraud-Scoring/actions/workflows/tests.yml/badge.svg)
 
-A small toolkit for scoring card transactions for fraud and deciding which ones to send for review. It compares three models and four ways of turning a score into an alert, and measures each in money rather than only in accuracy.
+Score card transactions for fraud and decide which ones to send to a human reviewer. The project compares three models and four alert rules, and reports each in money: what is lost to missed fraud plus what is spent on reviews.
 
-The data is synthetic: 109,720 card transactions over 45 days from 1,500 cards, with 0.57% labelled fraud. The first 60% of the timeline trains the models, the next 20% is used to calibrate scores and pick cut-offs, and the last 20% (21,944 transactions, 148 fraud) is the test period.
+## Quick start
+
+```
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+python -m fraudlab.run --out results     # about 1.5 minutes
+python -m pytest -q                      # 24 tests
+```
+
+You get `results/results.md`, `results/results.json` and `results/pr_curve.png`. Flags: `--n-cards`, `--n-days`, `--fraud-rate`, `--review-cost`, `--seed`, `--out`.
 
 ## Block diagram
 
@@ -17,7 +26,7 @@ The data is synthetic: 109,720 card transactions over 45 days from 1,500 cards, 
                           +----------------------------------+
                           v
 +-------------------+     +-------------------+     +-------------------+
-| Train 3 models    | --> | Calibrate scores  | --> | Decision rules    |
+| Train 3 models    | --> | Calibrate scores  | --> | Alert rules       |
 | (train period)    |     | (validation)      |     | (4 strategies)    |
 +-------------------+     +-------------------+     +---------+---------+
                                                               |
@@ -28,82 +37,48 @@ The data is synthetic: 109,720 card transactions over 45 days from 1,500 cards, 
                                                     +-------------------+
 ```
 
-## Models and features
+## Alert rules
 
-Models: logistic regression with balanced class weights, gradient boosting, and gradient boosting with balanced class weights.
-
-Per card, using only earlier transactions: number of transactions in the last hour and last 24 hours, seconds since the previous transaction (capped at 7 days), and the amount relative to the card's running mean. Per transaction: amount, log amount, hour, night flag, foreign flag, new-device flag, online flag and merchant category.
-
-## Decision rules
-
-| Strategy | Rule |
+| Rule | Flags a transaction when |
 |---|---|
-| `fixed_0.5` | Flag when the raw model score is at least 0.5 |
-| `cost_threshold` | Flag when the calibrated probability is at least the cut-off that minimised cost on the validation period |
-| `expected_value` | Flag when calibrated probability times amount is at least the review cost |
-| `alert_budget_1pct` | Flag the top 1% of scores, set from the validation period |
+| `fixed_0.5` | the raw score is at least 0.5 |
+| `cost_threshold` | the calibrated probability reaches the cut-off that was cheapest on the validation period |
+| `expected_value` | probability times amount reaches the review cost |
+| `alert_budget_1pct` | the score is in the top 1%, using the validation period to set the line |
 
-Cost is the amount lost on missed fraud plus 5.00 for every alert reviewed. A caught fraud costs only its review.
+Cost = amount lost on missed fraud + 5.00 per reviewed alert.
 
-## Results
+## Sample results
+
+Test period: 21,944 transactions, 148 of them fraud. Doing nothing costs 9,166.
+
+Weighted gradient boosting, the best model:
+
+| Rule | Precision | Recall | Flagged | Cost | Saved |
+|---|---|---|---|---|---|
+| fixed_0.5 | 0.293 | 0.872 | 2.01% | 2,979 | 67.5% |
+| cost_threshold | 0.630 | 0.851 | 0.91% | 2,100 | 77.1% |
+| expected_value | 0.776 | 0.608 | 0.53% | 1,581 | 82.7% |
+| alert_budget_1pct | 0.487 | 0.872 | 1.21% | 2,104 | 77.1% |
+
+The same comparison for all three models is in `results/results.md`. Short version: the `expected_value` rule was the cheapest for every model, and the plain 0.5 cut-off was the most expensive for logistic regression (6,722 against 2,111).
 
 ![Precision-recall curves](results/pr_curve.png)
 
-| Model | Strategy | PR-AUC | Precision | Recall | Flagged | Cost | Saved vs no model |
-|---|---|---|---|---|---|---|---|
-| logistic | fixed_0.5 | 0.759 | 0.111 | 0.885 | 5.37% | 6,722 | 26.7% |
-| logistic | cost_threshold | 0.759 | 0.896 | 0.581 | 0.44% | 2,743 | 70.1% |
-| logistic | expected_value | 0.759 | 0.528 | 0.446 | 0.57% | 2,111 | 77.0% |
-| logistic | alert_budget_1pct | 0.759 | 0.480 | 0.818 | 1.15% | 2,643 | 71.2% |
-| gbm | fixed_0.5 | 0.785 | 0.875 | 0.709 | 0.55% | 4,465 | 51.3% |
-| gbm | cost_threshold | 0.785 | 0.442 | 0.824 | 1.26% | 3,409 | 62.8% |
-| gbm | expected_value | 0.785 | 0.641 | 0.554 | 0.58% | 2,842 | 69.0% |
-| gbm | alert_budget_1pct | 0.785 | 0.422 | 0.824 | 1.32% | 3,474 | 62.1% |
-| gbm_weighted | fixed_0.5 | 0.846 | 0.293 | 0.872 | 2.01% | 2,979 | 67.5% |
-| gbm_weighted | cost_threshold | 0.846 | 0.630 | 0.851 | 0.91% | 2,100 | 77.1% |
-| gbm_weighted | expected_value | 0.846 | 0.776 | 0.608 | 0.53% | 1,581 | 82.7% |
-| gbm_weighted | alert_budget_1pct | 0.846 | 0.487 | 0.872 | 1.21% | 2,104 | 77.1% |
+## Features
 
-## What the numbers say
+Per card, from earlier transactions only: count in the last hour and last 24 hours, seconds since the previous transaction, amount relative to the card's running mean. Per transaction: amount, hour, night, foreign, new device, online, merchant category.
 
-- **The decision rule changes the cost more than the model does.** The same logistic model costs 2,111 with the expected-value rule and 6,722 with a fixed 0.5 cut-off. Doing nothing costs 9,166.
-- **A 0.5 cut-off is a poor default for class-weighted models.** Weighting pushes scores up. The logistic model flags 5.37% of transactions at 11.1% precision. Calibrating the scores first, then choosing the cut-off by cost, fixes this.
-- **The expected-value rule is cheapest for all three models** (2,111, 2,842 and 1,581), because it does not spend a review on a small transaction. The price is recall: 44.6%, 55.4% and 60.8%. If the aim is to catch every fraud event, for example to stop card testing early, a cost-threshold or alert-budget rule is the better choice.
-- **The weighted gradient boosting model is best on both ranking and cost:** PR-AUC 0.846 (95% interval 0.785 to 0.908) and a cost of 1,581, which is 82.7% below doing nothing. Its interval overlaps those of the other two models, so with 148 fraud cases in the test period the gap should not be over-read.
-- **No strategy reaches full recall at useful precision.** About one fraud event in five is generated as a stealthy purchase that looks like normal spending.
+## Files
 
-## Running it
+- `fraudlab/data.py` synthetic transactions with three fraud patterns
+- `fraudlab/features.py` card features, with a test that proves no future leakage
+- `fraudlab/split.py` chronological split
+- `fraudlab/models.py` logistic regression, gradient boosting, isotonic calibration
+- `fraudlab/thresholds.py` the four alert rules
+- `fraudlab/metrics.py` PR-AUC, lift, savings, bootstrap intervals
+- `fraudlab/run.py` the experiment and report writer
 
-```
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt -r requirements-dev.txt
-python -m fraudlab.run --out results
-python -m pytest -q
-```
+## Scope
 
-The run takes about a minute and a half on a laptop and is deterministic for a given seed. Options: `--n-cards`, `--n-days`, `--fraud-rate`, `--review-cost`, `--seed`, `--out`. The code runs on Python 3.9 or newer.
-
-## Layout
-
-```
-fraudlab/
-  data.py         synthetic transactions and fraud patterns
-  features.py     per-card velocity and amount features (past data only)
-  split.py        chronological train, validation and test split
-  models.py       logistic regression, gradient boosting, isotonic calibration
-  thresholds.py   cost, expected-value, precision and alert-budget rules
-  metrics.py      PR-AUC, lift, savings, bootstrap intervals
-  run.py          the full experiment and report writer
-tests/            24 tests, including a check that features never use future rows
-results/          results.md, results.json and pr_curve.png from the default run
-```
-
-## Limitations
-
-- All data is synthetic. The numbers describe how the methods behave on this generator, not on real card traffic.
-- One seed and 148 fraud cases in the test period. The bootstrap intervals show how wide the uncertainty is.
-- The cost model is simple: a missed fraud loses its amount, and every alert costs a fixed 5.00 to review.
-- Calibration and the cost cut-off are fitted on the same validation slice.
-- Models use default hyperparameters and are not tuned.
-- Real fraud labels arrive late (chargebacks take weeks), and fraud patterns change over time. Neither is modelled here.
+The transactions are generated by `fraudlab/data.py`, so the results show how the methods compare with each other and not how they would score real card traffic.
